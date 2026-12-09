@@ -312,7 +312,12 @@ jobs:
       - name: Add Missing Test Packages
         id: dn_pkgs
         if: ${{ !cancelled() && (!env.SCANNER_TYPE_EFFECTIVE) }}
-        run: bash /scripts/add-missing-packages.sh
+        run: |
+          if find "$GITHUB_WORKSPACE" -name Directory.Packages.props -not -path '*/node_modules/*' | grep -q .; then
+            echo "Central package management detected (Directory.Packages.props) -- skipping add-missing-packages."
+          else
+            bash /scripts/add-missing-packages.sh
+          fi
       - name: Run SonarQube Build, Test & Analysis
         id: dn_run
         if: ${{ !cancelled() && (!env.SCANNER_TYPE_EFFECTIVE) && steps.dn_pkgs.outcome == 'success' }}
