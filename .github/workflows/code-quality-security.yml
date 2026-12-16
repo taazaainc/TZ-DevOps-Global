@@ -318,10 +318,66 @@ jobs:
           else
             bash /scripts/add-missing-packages.sh
           fi
+      # The container's .NET build/test/analysis script points sonar-scanner at a fixed coverage
+      # path per project: <project>/TestResults/coverage/coverage.{opencover,cobertura}.xml.
+      # Only coverlet.msbuild writes that path, and it hooks its report generation with
+      # AfterTargets="VSTest", so the report is skipped whenever a test fails. coverlet.collector
+      # always writes one, but into a per-run GUID folder that nothing reads. The effect is that a
+      # service with a failing test silently reports no coverage at all, while the analysis itself
+      # still succeeds, so the gap is easy to miss.
+      # Publish the newest collector report to the expected path just before the analysis is
+      # finalised. It only fills in a file that is missing, so a run with all tests passing keeps
+      # coverlet.msbuild's own report untouched, and the whole step becomes a no-op once the
+      # container script writes the file itself.
       - name: Run SonarQube Build, Test & Analysis
         id: dn_run
         if: ${{ !cancelled() && (!env.SCANNER_TYPE_EFFECTIVE) && steps.dn_pkgs.outcome == 'success' }}
-        run: bash /scripts/dotnet-build-test-sonarqube.sh
+        run: |
+          SCRIPT=/scripts/dotnet-build-test-sonarqube.sh
+          HELPER="$RUNNER_TEMP/publish-coverage.sh"
+          PATCHED="$RUNNER_TEMP/dotnet-build-test-sonarqube.sh"
+
+          cat > "$HELPER" <<'PUBLISH_COVERAGE'
+          _publish_coverage() {
+            proj="$1"
+            results="$BASE_DIR/$proj/TestResults"
+            dest="$results/coverage"
+            if [ ! -d "$results" ]; then
+              return 0
+            fi
+            mkdir -p "$dest" 2>/dev/null || return 0
+            for fmt in opencover cobertura; do
+              if [ -f "$dest/coverage.$fmt.xml" ]; then
+                continue
+              fi
+              src=$(find "$results" -path "$dest" -prune -o -name "coverage.$fmt.xml" -print 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1)
+              if [ -n "$src" ]; then
+                if cp -f "$src" "$dest/coverage.$fmt.xml" 2>/dev/null; then
+                  echo "coverage: published $fmt report for $proj (from ${src#$BASE_DIR/})"
+                fi
+              fi
+            done
+            return 0
+          }
+          _publish_coverage "$MAIN_PROJECT_PATH" || true
+          if [ -n "${COMMON_LIB_PATHS:-}" ]; then
+            IFS=',' read -r -a _cov_libs <<< "$COMMON_LIB_PATHS" || true
+            for _cov_lib in "${_cov_libs[@]}"; do
+              _cov_lib=$(echo "$_cov_lib" | xargs)
+              if [ -n "$_cov_lib" ]; then
+                _publish_coverage "$_cov_lib" || true
+              fi
+            done
+          fi
+          PUBLISH_COVERAGE
+
+          if grep -q '^dotnet sonarscanner end' "$SCRIPT"; then
+            sed "s|^dotnet sonarscanner end|. \"$HELPER\"\ndotnet sonarscanner end|" "$SCRIPT" > "$PATCHED"
+            bash "$PATCHED"
+          else
+            echo "::warning::Coverage publish step not applied: anchor not found in the container script. Running it unchanged."
+            bash "$SCRIPT"
+          fi
       - name: SonarQube Quality Gate Check
         id: dn_gate
         if: ${{ !cancelled() && (!env.SCANNER_TYPE_EFFECTIVE) && steps.dn_run.outcome == 'success' }}
