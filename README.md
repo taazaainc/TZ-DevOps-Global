@@ -231,9 +231,10 @@ On pull requests every scan job also hands its scan results to the central secur
 
 - The Gitleaks and Trivy steps keep a copy of each report **that ran correctly** (a report that is missing means "not scanned", never "nothing found"): `trivy-image.json`, `trivy-dependencies.json`, `trivy-config.json`, `gitleaks.json`.
 - The step `Security dashboard reports` (`dd-report` action) cleans them and uploads them as the run artifact `dd-reports-<job>-<attempt>`, kept 2 days:
-  - image report: the per-job scan tag becomes `ci`; image id, digests, tags, layer ids and image config are removed;
+  - image report: the per-job scan tag becomes `ci` everywhere; image id, digests, tags, layer ids and image config are removed (a report that still holds the job tag is not published);
+  - vulnerability reports keep MEDIUM and above, the same floor as the cluster scans;
   - dependency and configuration reports: file paths are made relative to the repository root;
-  - Gitleaks: already redacted; commit, author, e-mail, date, message, link and fingerprint are removed.
+  - Gitleaks: already redacted; commit, author, e-mail, date, message, link and fingerprint are removed (a report with an unredacted match is not published).
 - `manifest.json` in the artifact (schema 1) says which repository, pull request (number, target branch, commits), service (from `variables.json`), image and tool versions the reports belong to, with a checksum and finding count per report.
 - A collector next to the dashboard fetches the artifacts through the GitHub API and imports them. **No dashboard address, key or token is needed in GitHub.**
 - The step runs with `continue-on-error`: it can never fail or block a pull request. It takes a few seconds.
