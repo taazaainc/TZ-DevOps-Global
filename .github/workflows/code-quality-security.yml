@@ -223,7 +223,7 @@ jobs:
       # not anything else has failed. Latest push on later pushes; whole PR when first opened.
       - name: GitLeaks Secret Scanning
         if: ${{ !cancelled() }}
-        uses: taazaainc/TZ-DevOps-Global/.github/actions/gitleaks-scan@master
+        uses: taazaainc/TZ-DevOps-Global/.github/actions/gitleaks-scan@test/dd-report-flow
         with:
           service-name: ${{ matrix.service.name }}
           # Org-wide default is 'true' (block). A repo bypasses it only by passing fail-on-secrets: 'false'.
@@ -299,7 +299,7 @@ jobs:
       # are scanned (the failed build already makes the job red).
       - name: Trivy Security Scan
         if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
-        uses: taazaainc/TZ-DevOps-Global/.github/actions/trivy-scan@master
+        uses: taazaainc/TZ-DevOps-Global/.github/actions/trivy-scan@test/dd-report-flow
         with:
           image-name: ${{ matrix.service.image_name }}:${{ env.SCAN_IMAGE_TAG }}
           image-built: ${{ steps.build.outcome == 'success' }}
@@ -315,7 +315,7 @@ jobs:
       - name: Security dashboard reports
         if: ${{ !cancelled() && env.DD_REPORT_DIR != '' }}
         continue-on-error: true
-        uses: taazaainc/TZ-DevOps-Global/.github/actions/dd-report@master
+        uses: taazaainc/TZ-DevOps-Global/.github/actions/dd-report@test/dd-report-flow
         with:
           image-name: ${{ matrix.service.image_name }}:${{ env.SCAN_IMAGE_TAG }}
           service-json: ${{ toJson(matrix.service) }}
