@@ -63,6 +63,10 @@ if [ -f "$RAW/gitleaks.json" ] && valid "$RAW/gitleaks.json"; then
   jq '[(. // [])[] | {RuleID, Description, File, StartLine, EndLine, StartColumn, EndColumn, Match, Secret, Entropy, Tags}
        | .Secret = "REDACTED"]' \
     "$RAW/gitleaks.json" > "$OUT/gitleaks.json" 2>/dev/null || { warn "gitleaks report could not be cleaned"; rm -f "$OUT/gitleaks.json"; }
+  # check: every match must be redacted, else the report is not published at all
+  if [ -f "$OUT/gitleaks.json" ] && ! jq -e 'all(.[]; (.Match // "REDACTED") | contains("REDACTED"))' "$OUT/gitleaks.json" >/dev/null 2>&1; then
+    warn "gitleaks report is not fully redacted; it is not published"; rm -f "$OUT/gitleaks.json"
+  fi
 fi
 
 # one entry per report: what it is, how many findings, checksum
