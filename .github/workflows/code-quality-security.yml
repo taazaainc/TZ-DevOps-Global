@@ -282,13 +282,19 @@ jobs:
           eval "$BUILD_CMD"
       # Trivy runs after the build and whether or not Gitleaks/earlier steps failed. Sonar comes after it,
       # so a Sonar failure can never hide a security result.
+      # One merged report: the built image plus the repo lock files (each CVE once). The lock files show what
+      # the build stages download (for SPA frontends the final image only has bundled JS, which Trivy cannot
+      # read). Lock-file findings block like image findings. If the Docker build failed, only the lock files
+      # are scanned (the failed build already makes the job red).
       - name: Trivy Security Scan
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') }}
         uses: taazaainc/TZ-DevOps-Global/.github/actions/trivy-scan@master
         with:
           image-name: ${{ matrix.service.image_name }}:${{ env.SCAN_IMAGE_TAG }}
+          image-built: ${{ steps.build.outcome == 'success' }}
           service-name: ${{ matrix.service.name }}
           scan-path: ${{ matrix.service.context_path || '.' }}
+          fs-scan: block
           # Org-wide default is 'true' (block). A repo bypasses it only by passing fail-on-critical: 'false'.
           fail-on-critical: ${{ inputs.fail-on-critical || 'true' }}
       - name: Post-Build Cleanup

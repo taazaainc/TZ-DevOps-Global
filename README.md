@@ -13,7 +13,7 @@ Logic that is **identical across all repos** lives here — reference it from an
 |------|------|------|---------|
 | Composite Action | `github-restrictions` | `.github/actions/github-restrictions` | PR gate: branch naming + forbidden file detection + PR size limits |
 | Composite Action | `gitleaks-scan` | `.github/actions/gitleaks-scan` | Secret scanning via Gitleaks (latest push and the PR's net change, central config and exceptions) |
-| Composite Action | `trivy-scan` | `.github/actions/trivy-scan` | Container image vulnerability scan via Trivy (blocks fixable CRITICAL and HIGH) |
+| Composite Action | `trivy-scan` | `.github/actions/trivy-scan` | Trivy scan of the built image and the repo lock files, one merged report (blocks fixable CRITICAL and HIGH) |
 | Composite Action | `sonar-scan-cli` | `.github/actions/sonar-scan-cli` | SonarQube analysis with the official SonarScanner CLI image (pinned), for any non-.NET language; coverage reports picked up automatically |
 | Composite Action | `sonar-java-scan` | `.github/actions/sonar-java-scan` | Java: build and test in the official Maven image (Java version from the project), JaCoCo coverage, analysis with the official SonarScanner CLI. No custom image |
 | Composite Action | `sonar-quality-gate` | `.github/actions/sonar-quality-gate` | Waits for THIS run's Sonar analysis and checks its quality gate (fails closed) |
@@ -275,11 +275,15 @@ github-restrictions:
 
 ### trivy-scan
 
-Scans a pre-built **local** Docker image with Trivy. Fails closed. Settings, version and ignore list are central; nothing is read from the scanned repo.
+Scans a pre-built **local** Docker image **and the repo lock files** with Trivy, and reports both as **one merged list**. Fails closed. Settings, version and ignore list are central; nothing is read from the scanned repo.
 
 - Vulnerability database is downloaded in the job; the job fails if the download fails or the DB is older than `max-db-age-hours`.
-- Blocks **only** on fixable CRITICAL and HIGH image vulnerabilities (`gate-severity`), or when Trivy or its database fail. Unfixed findings are counted but do not block. Secrets in the image are off by default (`image-secrets`).
-- Also reports dependency vulnerabilities from the repo's lock files (`fs-scan`) and Dockerfile / Helm / Kubernetes configuration issues (`misconfig`).
+- **Why both:** the image scan sees what is in the final image (OS packages, and app packages that keep their metadata: .NET `*.deps.json`, Java jars, Python `site-packages`, Go binaries, `node_modules`). The lock-file scan (`fs-scan`) sees what the build stages download, **dev dependencies included** (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, NuGet `packages.lock.json`, `pom.xml`, `gradle.lockfile`, Python lock files, `go.mod`). This matters most for SPA frontends (React/Vite/Angular served by nginx): their final image only has bundled JS, which Trivy cannot read, so their npm packages were not scanned before.
+- **No duplicates:** a finding in both scans (same CVE + package + installed version) is listed once with *Found in: both*. The card shows one Trivy row and one "What to fix" table with a *Found in* column (`image`, `lock file (<file>)`, `both`).
+- **What blocks:** fixable CRITICAL and HIGH findings (`gate-severity`) in the image, and in the lock files when `fs-scan: block` (the reusable workflow passes `block`), or when Trivy or its database fail. Unfixed findings are counted but do not block. Secrets in the image are off by default (`image-secrets`).
+- If the Docker build failed (`image-built: false`), only the lock files are scanned; the failed build already makes the job red.
+- Also reports Dockerfile / Helm / Kubernetes configuration issues (`misconfig`).
+- A repo whose dependencies are not in a lock file (for example .NET without `packages.lock.json`, Gradle without locking, unpinned `requirements.txt`) is covered by the image scan only.
 - Ignore list: `policy/trivy/<owner>__<repo>.trivyignore.yaml` (entries need an expiry date).
 - Use an image tag that is unique per job (the reusable workflow uses `scan-<run id>-<attempt>-<job index>`).
 
@@ -292,7 +296,8 @@ Scans a pre-built **local** Docker image with Trivy. Fails closed. Settings, ver
 | `fail-on-critical` | No | `true` | `true` blocks, `false` only warns (name kept for compatibility) |
 | `gate-severity` | No | `CRITICAL,HIGH` | Severities that block (fixable findings only) |
 | `image-secrets` | No | `off` | `off` / `report` / `block` (Gitleaks is the secret scanner) |
-| `fs-scan` | No | `report` | `off` / `report` / `block` |
+| `fs-scan` | No | `report` | `off` / `report` / `block`: repo lock files, dev dependencies included, merged with the image findings. The reusable workflow passes `block` |
+| `image-built` | No | `true` | `false` when the Docker build failed: only the lock files are scanned |
 | `misconfig` | No | `report` | `off` / `report` |
 | `scan-path` | No | `.` | Folder in the workspace for the repo scans |
 | `max-db-age-hours` | No | `48` | Fail if the database is older |
