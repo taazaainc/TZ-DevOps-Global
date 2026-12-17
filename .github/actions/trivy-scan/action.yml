@@ -1,9 +1,9 @@
 name: Trivy Container Image Security Scan
 description: >
-  Scans a pre-built local Docker image and the repo lock files with Trivy and fails closed. Always uses a
-  fresh vulnerability database (the job fails if it cannot be updated or is too old). Image and lock-file
+  Scans a pre-built local Docker image and the repo dependency files with Trivy and fails closed. Always uses a
+  fresh vulnerability database (the job fails if it cannot be updated or is too old). Image and dependency-file
   findings are merged into one list (each CVE once). Blocks on fixable CRITICAL and HIGH vulnerabilities in
-  the image, and in the lock files when fs-scan is 'block'; also reports configuration issues. The Trivy version, ignore list and settings are central (this repo);
+  the image, and in the dependency files when fs-scan is 'block'; also reports configuration issues. The Trivy version, ignore list and settings are central (this repo);
   nothing is read from the scanned repo. Block or warn is set with fail-on-critical.
 
 inputs:
@@ -27,12 +27,12 @@ inputs:
     default: "off"
   fs-scan:
     description: >
-      off | report | block  (dependency vulnerabilities from the repo's lock files, dev dependencies included,
+      off | report | block  (dependency vulnerabilities from the repo's dependency files, dev dependencies included,
       merged with the image findings; 'block' gates them like image findings)
     required: false
     default: "report"
   image-built:
-    description: "'true' (default) when the image was built; 'false' scans only the lock files (Docker build failed)"
+    description: "'true' (default) when the image was built; 'false' scans only the dependency files (Docker build failed)"
     required: false
     default: "true"
   misconfig:
@@ -71,10 +71,10 @@ inputs:
 
 outputs:
   critical-count:
-    description: Number of CRITICAL vulnerabilities found (image and lock files, each CVE once, fixed or not)
+    description: Number of CRITICAL vulnerabilities found (image and dependency files, each CVE once, fixed or not)
     value: ${{ steps.scan.outputs.critical_count }}
   high-count:
-    description: Number of HIGH vulnerabilities found (image and lock files, each CVE once, fixed or not)
+    description: Number of HIGH vulnerabilities found (image and dependency files, each CVE once, fixed or not)
     value: ${{ steps.scan.outputs.high_count }}
 
 runs:

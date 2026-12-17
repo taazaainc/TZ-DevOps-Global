@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Trivy scan of a built image and the repo lock files. Called by .github/actions/trivy-scan. Fails closed.
+# Trivy scan of a built image and the repo dependency files. Called by .github/actions/trivy-scan. Fails closed.
 #
 # WHAT BLOCKS: fixable vulnerabilities at GATE_SEVERITY (default CRITICAL,HIGH) in the image, and in the
-# repo lock files when FS_SCAN=block, plus a tool or database failure (fails closed). Everything else is
+# repo dependency files when FS_SCAN=block, plus a tool or database failure (fails closed). Everything else is
 # report-only unless explicitly switched to "block".
 #
 #  1. Vulnerability database: downloaded explicitly (retries); the job FAILS if it cannot be updated or
 #     is older than MAX_DB_AGE_HOURS. Fresh per-job cache (Trivy locks a shared cache, and a shared
 #     cache could carry state from another repo's job).
-#  2. Vulnerabilities, ONE merged list: the built image (OS + app packages) and the repo lock files
+#  2. Vulnerabilities, ONE merged list: the built image (OS + app packages) and the repo dependency files
 #     (FS_SCAN off|report|block, default report; dev dependencies included, because build stages download
 #     and run them). A finding in both is listed once (same CVE + package + installed version). Gate =
 #     fixable findings at GATE_SEVERITY. Unfixed findings are counted but do not block. When the Docker
-#     build failed (IMAGE_BUILT=false) only the lock files are scanned.
+#     build failed (IMAGE_BUILT=false) only the dependency files are scanned.
 #  3. Image secrets: IMAGE_SECRETS off|report|block (default OFF; Gitleaks is the secret scanner).
 #  4. Repo configuration (Dockerfile, Helm, Kubernetes): MISCONFIG off|report (default report).
 # The ignore list comes from THIS central repo (policy/trivy). Trivy runs from a neutral folder so it
@@ -31,7 +31,7 @@ IMAGE_SECRETS="${IMAGE_SECRETS:-off}"; FS_SCAN="${FS_SCAN:-report}"; MISCONFIG="
 SCAN_PATH="${SCAN_PATH:-.}"; MAX_AGE="${MAX_DB_AGE_HOURS:-48}"; WORKSPACE="${WORKSPACE:-$PWD}"
 IMAGE_BUILT="${IMAGE_BUILT:-true}"
 # warn mode: bad() only warns, so nothing blocks. FS_SCAN keeps its value so the card still counts
-# lock-file findings as "to fix" (shown yellow) instead of hiding them as report-only.
+# dependency-file findings as "to fix" (shown yellow) instead of hiding them as report-only.
 [ "$MODE" = "warn" ] && { [ "$IMAGE_SECRETS" = block ] && IMAGE_SECRETS=report; }
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/trivy.XXXXXX")"; trap 'rm -rf "$WORK"' EXIT
@@ -51,8 +51,8 @@ table() { awk -F'\t' '{for(i=1;i<=NF;i++){if(length($i)>w[i])w[i]=length($i);c[N
       if(r==1){s="";for(i=1;i<=m;i++){t="";for(k=0;k<w[i];k++)t=t"-";s=s t "  "} print "  " s}}}' ; }
 
 command -v trivy >/dev/null || { echo "::error::trivy is not installed"; card_row trivy "🔴" "Scan could not run (trivy missing)"; exit 1; }
-echo "Trivy $(trivy --version | head -n1 | sed 's/Version: //') | service $SERVICE | blocks on: fixable $GATE vulnerabilities (image$([ "$FS_SCAN" = block ] && echo ' + lock files')) | mode: $MODE"
-echo "Ignore list: $(basename "$IGN") | image secrets: $IMAGE_SECRETS | lock files: $FS_SCAN | configuration: $MISCONFIG | image built: $IMAGE_BUILT"
+echo "Trivy $(trivy --version | head -n1 | sed 's/Version: //') | service $SERVICE | blocks on: fixable $GATE vulnerabilities (image$([ "$FS_SCAN" = block ] && echo ' + dependency files')) | mode: $MODE"
+echo "Ignore list: $(basename "$IGN") | image secrets: $IMAGE_SECRETS | dependency files: $FS_SCAN | configuration: $MISCONFIG | image built: $IMAGE_BUILT"
 
 # ---- 1) database: must succeed and be fresh
 echo "::group::Vulnerability database"
@@ -72,19 +72,19 @@ echo "Database updated $UPDATED (${AGE_H}h ago, limit ${MAX_AGE}h)"
 echo "::endgroup::"
 [ "$AGE_H" -le "$MAX_AGE" ] || { echo "::error::Trivy DB is ${AGE_H}h old (limit ${MAX_AGE}h); failing closed"; card_row trivy "🔴" "Scan could not run (vulnerability database too old)"; exit 1; }
 
-# ---- 2) vulnerabilities: built image + repo lock files, merged into ONE list (each CVE once)
+# ---- 2) vulnerabilities: built image + repo dependency files, merged into ONE list (each CVE once)
 # The image scan sees what is in the final image (OS packages + app packages that keep their metadata:
-# .NET deps.json, Java jars, Python site-packages, Go binaries, node_modules). The lock-file scan sees what
+# .NET deps.json, Java jars, Python site-packages, Go binaries, node_modules). The dependency-file scan sees what
 # the build stages download (npm/yarn/pnpm incl. dev dependencies, NuGet lock files, pom.xml, Gradle lock,
 # Python lock files, go.mod), which matters most for SPA frontends: their final image only holds bundled
 # JS that Trivy cannot read. Same finding = same CVE + package + installed version; it is listed once with
-# "Found in: both". The lock-file scan needs no image, so it still runs when the Docker build failed.
+# "Found in: both". The dependency-file scan needs no image, so it still runs when the Docker build failed.
 ALLSEV="UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
 TARGET="$WORKSPACE/$SCAN_PATH"
 EMPTY="$WORK/empty.json"; echo '{"SchemaVersion":2,"Results":[]}' > "$EMPTY"
 IMG_JSON="$EMPTY"; FS_JSON="$EMPTY"; SCANNED=""; NOTE=""
 FSB=false; [ "$FS_SCAN" = block ] && FSB=true
-echo "::group::Vulnerabilities (image + lock files)"
+echo "::group::Vulnerabilities (image + dependency files)"
 if [ "$IMAGE_BUILT" = true ]; then
   echo "Image: $IMAGE"
   trivy image --image-src docker --scanners vuln --pkg-types os,library --severity "$ALLSEV" \
@@ -96,28 +96,28 @@ if [ "$IMAGE_BUILT" = true ]; then
     IMG_JSON="$WORK/vuln.json"; SCANNED="image"
   fi
 else
-  echo "::warning::The Docker build failed, so the image was not scanned. Only the repo lock files are scanned."
+  echo "::warning::The Docker build failed, so the image was not scanned. Only the repo dependency files are scanned."
   NOTE="image not scanned (Docker build failed)"
 fi
 if [ "$FS_SCAN" != off ] && [ -d "$TARGET" ]; then
-  echo "Lock files under: $SCAN_PATH (dev dependencies included, mode: $FS_SCAN)"
+  echo "Dependency files under: $SCAN_PATH (dev dependencies included, mode: $FS_SCAN)"
   trivy fs --scanners vuln --pkg-types library --include-dev-deps --severity "$ALLSEV" --ignorefile "$IGN" \
     --skip-db-update --timeout 15m --format json --output "$WORK/fs.json" "$TARGET" 2>&1 | grep -v -E '^[[:space:]]*$|[[:space:]]INFO[[:space:]]'
   R="${PIPESTATUS[0]}"
   if [ "$R" -ne 0 ] || ! jq -e '.SchemaVersion' "$WORK/fs.json" >/dev/null 2>&1; then
-    if [ "$FS_SCAN" = block ]; then bad "Trivy lock-file scan failed to run (exit $R); failing closed"
-    else echo "::warning::Trivy lock-file scan failed to run (report only)"; fi
-    NOTE="${NOTE:+$NOTE; }lock-file scan could not run"
+    if [ "$FS_SCAN" = block ]; then bad "Trivy dependency-file scan failed to run (exit $R); failing closed"
+    else echo "::warning::Trivy dependency-file scan failed to run (report only)"; fi
+    NOTE="${NOTE:+$NOTE; }dependency-file scan could not run"
   else
-    FS_JSON="$WORK/fs.json"; SCANNED="${SCANNED:+$SCANNED + }lock files"
+    FS_JSON="$WORK/fs.json"; SCANNED="${SCANNED:+$SCANNED + }dependency files"
     LOCKS="$(jq -r '[.Results[]? | select(.Class=="lang-pkgs") | .Target] | unique | join(", ")' "$FS_JSON")"
-    echo "Lock files found: ${LOCKS:-none}"
+    echo "Dependency files found: ${LOCKS:-none}"
   fi
 fi
 
 if [ -z "$SCANNED" ]; then
   echo "::endgroup::"
-  [ "$IMAGE_BUILT" = true ] || bad "Nothing could be scanned: the Docker build failed and no lock-file scan ran"
+  [ "$IMAGE_BUILT" = true ] || bad "Nothing could be scanned: the Docker build failed and no dependency-file scan ran"
   card_row trivy "$FAILICON" "Scan could not run (${NOTE:-see the log})"
 else
   # one row per finding: same CVE + package + installed version from both scans = one row, Found in "both"
@@ -125,17 +125,17 @@ else
     def rows($d; $src): [$d.Results[]? | .Target as $t | (.Class // "") as $c | .Vulnerabilities[]? |
       {sev: .Severity, id: .VulnerabilityID, pkg: .PkgName, ver: .InstalledVersion, fix: (.FixedVersion // ""),
        src: $src, cls: $c, tgt: $t}];
-    (rows($i[0]; "image") + rows($f[0]; "lock file"))
+    (rows($i[0]; "image") + rows($f[0]; "dependency file"))
     | group_by([.id, .pkg, .ver])
     | map(.[0] + {src: (map(.src) | unique | if length > 1 then "both" else .[0] end),
                   cls: (if any(.[]; .cls == "os-pkgs") then "os-pkgs" else "lang-pkgs" end),
                   tgt: (map(.tgt) | unique | join(", "))})' > "$WORK/all.json" \
     || { echo "::endgroup::"; echo "::error::could not merge the Trivy results; failing closed"; card_row trivy "🔴" "Scan could not run (see the log)"; exit 1; }
 
-  # BLOCKS: fixable, at gate severity; lock-file-only findings block only when FS_SCAN=block
+  # BLOCKS: fixable, at gate severity; dependency-file-only findings block only when FS_SCAN=block
   FIXSEV='select(.fix != "") | select(.sev as $x | $s | index($x))'
-  BLOCKS="$FIXSEV | select(.src != \"lock file\" or \$fsb)"
-  REPORTED="$FIXSEV | select(.src == \"lock file\" and (\$fsb | not))"
+  BLOCKS="$FIXSEV | select(.src != \"dependency file\" or \$fsb)"
+  REPORTED="$FIXSEV | select(.src == \"dependency file\" and (\$fsb | not))"
   J() { jq -r --argjson s "$SEV" --argjson fsb "$FSB" "$@"; }
   CRIT_ALL="$(J '[.[] | select(.sev=="CRITICAL")] | length' "$WORK/all.json")"
   HIGH_ALL="$(J '[.[] | select(.sev=="HIGH")] | length' "$WORK/all.json")"
@@ -144,10 +144,10 @@ else
   HF="$(J "[.[] | $BLOCKS | select(.sev==\"HIGH\")] | length" "$WORK/all.json")"
   NREP="$(J "[.[] | $REPORTED] | length" "$WORK/all.json")"
   echo; echo "Scanned: $SCANNED. Counts by severity (each CVE once, from both scans):"
-  { printf 'SEVERITY\tTOTAL\tFIX AVAILABLE\tIN IMAGE\tLOCK FILES ONLY\tBLOCKS?\n'
+  { printf 'SEVERITY\tTOTAL\tFIX AVAILABLE\tIN IMAGE\tDEPENDENCY FILES ONLY\tBLOCKS?\n'
     for s in CRITICAL HIGH MEDIUM LOW UNKNOWN; do
       J --arg v "$s" '[.[] | select(.sev==$v)] as $r | [$v, ($r|length), ([$r[]|select(.fix!="")]|length),
-        ([$r[]|select(.src!="lock file")]|length), ([$r[]|select(.src=="lock file")]|length),
+        ([$r[]|select(.src!="dependency file")]|length), ([$r[]|select(.src=="dependency file")]|length),
         (if ($s|index($v)) then "yes (if fixable)" else "no" end)] | @tsv' "$WORK/all.json"
     done; } | table
   if [ "$GATED" -gt 0 ]; then
@@ -157,7 +157,7 @@ else
     echo; echo "No fixable $GATE vulnerabilities that block."
   fi
   if [ "$NREP" -gt 0 ]; then
-    echo; echo "Report only (fixable $GATE, only in lock files, fs-scan=$FS_SCAN):"
+    echo; echo "Report only (fixable $GATE, only in dependency files, fs-scan=$FS_SCAN):"
     J "[\"SEVERITY\",\"CVE\",\"PACKAGE\",\"INSTALLED\",\"FIXED IN\",\"WHERE\"], (.[] | $REPORTED | [.sev, .id, (.pkg|.[0:34]), (.ver|.[0:22]), (.fix|.[0:30]), (.tgt|.[0:50])]) | @tsv" "$WORK/all.json" | { IFS= read -r h; { echo "$h"; sort -u | head -30; } | table; }
   fi
   echo "::endgroup::"
@@ -166,7 +166,7 @@ else
   # ---- developer card: what to fix, worst first, and where it comes from
   if [ "$GATED" -gt 0 ]; then
     OSN="$(J "[.[] | $BLOCKS | select(.cls==\"os-pkgs\")] | length" "$WORK/all.json")"
-    LOCKN="$(J "[.[] | $BLOCKS | select(.src==\"lock file\")] | length" "$WORK/all.json")"
+    LOCKN="$(J "[.[] | $BLOCKS | select(.src==\"dependency file\")] | length" "$WORK/all.json")"
     APPN=$((GATED - OSN - LOCKN))
     EOSL="$(jq -r '.Metadata.OS // {} | if .EOSL then "\(.Family) \(.Name)" else empty end' "$IMG_JSON")"
     # card table: the first TOP rows are shown; the rest (up to MAXROWS, to stay far below GitHub's 1 MiB
@@ -177,7 +177,7 @@ else
     THEAD='| | CVE | Package | Installed | Fixed in | Found in |
 |---|---|---|---|---|---|'
     ROWS() { # from to: card rows, worst first
-      J --argjson a "$1" --argjson b "$2" "[.[] | $BLOCKS] | sort_by(if .sev==\"CRITICAL\" then 0 else 1 end, .pkg) | .[\$a:\$b][] | \"| \" + (if .sev==\"CRITICAL\" or .sev==\"HIGH\" then \"🔴 \" else \"🟡 \" end) + .sev + \" | \" + .id + \" | \" + .pkg + \" | \" + .ver + \" | \" + .fix + \" | \" + (if .src==\"lock file\" then \"lock file (\" + .tgt + \")\" else .src end) + \" |\"" "$WORK/all.json"
+      J --argjson a "$1" --argjson b "$2" "[.[] | $BLOCKS] | sort_by(if .sev==\"CRITICAL\" then 0 else 1 end, .pkg) | .[\$a:\$b][] | \"| \" + (if .sev==\"CRITICAL\" or .sev==\"HIGH\" then \"🔴 \" else \"🟡 \" end) + .sev + \" | \" + .id + \" | \" + .pkg + \" | \" + .ver + \" | \" + .fix + \" | \" + (if .src==\"dependency file\" then \"dependency file (\" + .tgt + \")\" else .src end) + \" |\"" "$WORK/all.json"
     }
     {
       echo "<details open><summary>What to fix ($GATED), worst first</summary>"; echo
@@ -188,10 +188,10 @@ else
         [ "$GATED" -gt "$MAXROWS" ] && { echo; echo "_Only the first $MAXROWS are listed here; all $GATED are in $LOGREF._"; }
         echo; echo "</details>"
       fi
-      echo; echo "**Where they come from:** $OSN in operating-system packages of the base image, $APPN in app packages in the image, $LOCKN only in lock files (packages the build downloads, for example build tools, that are not in the final image)."
+      echo; echo "**Where they come from:** $OSN in operating-system packages of the base image, $APPN in app packages in the image, $LOCKN only in dependency files (packages the build downloads, for example build tools, that are not in the final image)."
       [ -n "$EOSL" ] && echo "The base image OS ($EOSL) is no longer supported: upgrade the base image, that fixes most of the OS packages."
-      echo "App and lock-file packages need a version update in the project's dependency file."
-      [ "$NREP" -gt 0 ] && echo "Also $NREP fixable finding(s) only in lock files, report only: see $LOGREF."
+      echo "App and dependency-file packages need a version update in the project's dependency file."
+      [ "$NREP" -gt 0 ] && echo "Also $NREP fixable finding(s) only in dependency files, report only: see $LOGREF."
       [ -n "$NOTE" ] && echo "Note: $NOTE."
       echo "Full detail (every finding, all severities, and where each comes from): $LOGREF, step *Trivy Security Scan*."
       echo "</details>"
@@ -202,7 +202,7 @@ else
   elif [ -n "$NOTE" ]; then
     card_row trivy "$FAILICON" "No fixable critical or high vulnerabilities in what was scanned ($SCANNED), but $NOTE"
   else
-    EXTRA=""; [ "$NREP" -gt 0 ] && EXTRA=", $NREP report-only in lock files (see the log)"
+    EXTRA=""; [ "$NREP" -gt 0 ] && EXTRA=", $NREP report-only in dependency files (see the log)"
     card_row trivy "🟢" "No fixable critical or high vulnerabilities ($SCANNED)$EXTRA"
   fi
 fi
