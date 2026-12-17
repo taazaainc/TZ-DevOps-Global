@@ -7,13 +7,16 @@
 # the GitHub API and imports it: no dashboard address or key is ever needed in GitHub.
 #
 # Cleaning:
-#   - image report: the per-job scan tag becomes "ci"; image id, digests, tags, layer ids and image config
-#     are removed (they change on every build and are not needed)
+#   - image report: the per-job scan tag becomes "ci" everywhere; image id, digests, tags, layer ids and image
+#     config are removed (they change on every build and are not needed); a report that still holds the job tag
+#     is not published
+#   - vulnerability reports keep MEDIUM and above (the same floor as the cluster scans); LOW and UNKNOWN are
+#     dropped, which keeps the artifact small
 #   - dependency and configuration reports: file paths become relative to the repository root
 #   - Gitleaks: the report is already redacted; commit, author, e-mail, date, message, link and fingerprint
 #     are removed, only rule, file, lines and the redacted match are kept
 # A report that is missing was not scanned (or the tool failed): the collector then leaves its findings as they
-# are. Severity floors are applied by the collector, so the reports here are complete.
+# are. Configuration reports are HIGH and above already (that is what the scan runs).
 #
 # Never fails the job: every problem is a warning, and the caller step has continue-on-error.
 # Env in: DD_REPORT_DIR IMAGE (scanned image with its job tag) SERVICE_JSON (service object from variables.json)
@@ -37,25 +40,33 @@ case "${IMG_FULL##*/}" in *:*) IMG_BASE="${IMG_FULL%:*}" ;; esac
 IMG_CI="${IMG_BASE:+$IMG_BASE:ci}"
 
 valid() { jq -e '.' "$1" >/dev/null 2>&1; }
+VULN_FLOOR='["MEDIUM","HIGH","CRITICAL"]'
+# keeps only vulnerabilities at or above the floor
+FLOOR='.Results |= ((. // []) | map(if .Vulnerabilities then .Vulnerabilities |= map(select(.Severity as $s | $floor | index($s))) else . end))'
 
 if [ -f "$RAW/trivy-image.json" ] && valid "$RAW/trivy-image.json" && [ -n "$IMG_BASE" ]; then
-  jq --arg full "$IMG_FULL" --arg ci "$IMG_CI" '
-    def fix: if type=="string" then (split($full) | join($ci)) else . end;
-    .ArtifactName |= fix
-    | del(.Metadata.ImageID, .Metadata.DiffIDs, .Metadata.RepoTags, .Metadata.RepoDigests, .Metadata.ImageConfig,
-          .Metadata.Layers, .Metadata.Size)
-    | .Results |= ((. // []) | map(.Target |= fix
-        | if .Vulnerabilities then .Vulnerabilities |= map(del(.Layer)) else . end
-        | if .Packages then .Packages |= map(del(.Layer)) else . end))' \
+  jq --arg full "$IMG_FULL" --arg ci "$IMG_CI" --argjson floor "$VULN_FLOOR" "
+    del(.Metadata.ImageID, .Metadata.DiffIDs, .Metadata.RepoTags, .Metadata.RepoDigests, .Metadata.ImageConfig,
+        .Metadata.Layers, .Metadata.Size)
+    | .Results |= ((. // []) | map(
+        if .Vulnerabilities then .Vulnerabilities |= map(del(.Layer)) else . end
+        | if .Packages then .Packages |= map(del(.Layer)) else . end))
+    | $FLOOR
+    | walk(if type==\"string\" and contains(\$full) then (split(\$full) | join(\$ci)) else . end)" \
     "$RAW/trivy-image.json" > "$OUT/trivy-image.json" 2>/dev/null || { warn "image report could not be cleaned"; rm -f "$OUT/trivy-image.json"; }
+  # check: the job tag must be gone everywhere, else the report is not published
+  if [ -f "$OUT/trivy-image.json" ] && grep -qF -- "$IMG_FULL" "$OUT/trivy-image.json"; then
+    warn "image report still holds the job tag; it is not published"; rm -f "$OUT/trivy-image.json"
+  fi
 fi
 
 for r in trivy-dependencies trivy-config; do
   [ -f "$RAW/$r.json" ] && valid "$RAW/$r.json" || continue
-  jq --arg rel "$REL" '
-    def under: if $rel == "." then . else $rel + "/" + . end;
-    .ArtifactName = $rel
-    | .Results |= ((. // []) | map(.Target |= (if type=="string" and . != "" then under else . end)))' \
+  jq --arg rel "$REL" --argjson floor "$VULN_FLOOR" "
+    def under: if \$rel == \".\" then . else \$rel + \"/\" + . end;
+    .ArtifactName = \$rel
+    | .Results |= ((. // []) | map(.Target |= (if type==\"string\" and . != \"\" then under else . end)))
+    | $FLOOR" \
     "$RAW/$r.json" > "$OUT/$r.json" 2>/dev/null || { warn "$r report could not be cleaned"; rm -f "$OUT/$r.json"; }
 done
 
@@ -107,6 +118,7 @@ jq -n --slurpfile ev <(cat "$EV" 2>/dev/null || true) \
                     merge_sha: $sha },
     service: ($svc | {name, image_name, image_base, context_path, dockerfile, project_path}),
     scan_path: $rel, image: (if $image == "" then null else $image end),
+    vulnerability_floor: "MEDIUM",
     reports: $reports,
     tools: { trivy: $trivy, gitleaks: $gitleaks } }' > "$OUT/manifest.json" 2>/dev/null \
   || { warn "manifest could not be written; nothing is published"; rm -rf "$OUT"; mkdir -p "$OUT"; count=0; finish; }
