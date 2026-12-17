@@ -11,6 +11,8 @@
 #
 # Env in:  EVENT_NAME PR_ACTION BEFORE_SHA BASE_SHA HEAD_SHA PR_NUMBER REPO MODE(block|warn) SERVICE
 #          CONFIG (central .gitleaks.toml)  POLICY_DIR (policy/gitleaks)  WORKSPACE  GH_TOKEN(optional)
+#          [DD_REPORT_DIR] (set by the workflow on pull requests: a copy of the redacted report is kept there
+#          for the security dashboard when the scan ran correctly, see dd-report-publish.sh)
 set -uo pipefail
 
 MODE="${MODE:-block}"; SERVICE="${SERVICE:-service}"
@@ -19,6 +21,7 @@ TMPBASE="${RUNNER_TEMP:-/tmp}"
 WORK="$(mktemp -d "$TMPBASE/gitleaks.XXXXXX")"; trap 'rm -rf "$WORK"' EXIT
 git config --global --add safe.directory "$WORKSPACE" 2>/dev/null || true
 . "$(dirname "${BASH_SOURCE[0]}")/card-lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/dd-lib.sh"
 
 fail_or_warn() {   # $1 message
   if [ "$MODE" = "block" ]; then echo "::error::$1"; return 1; else echo "::warning::$1 (mode=warn, not blocking)"; return 0; fi
@@ -82,6 +85,11 @@ fi
 # ---- results (never print secret values: reports are redacted; we print rule, location, fingerprint)
 jq '[.[] | {File, RuleID, StartLine} as $k | . + {k: $k}] | unique_by(.k) | map(del(.k))' "$FINDINGS" > "$FINDINGS.u" 2>/dev/null && mv "$FINDINGS.u" "$FINDINGS"   # one entry per secret location
 COUNT="$(jq 'length' "$FINDINGS")"
+if [ "$TOOL_ERR" = 0 ] && [ -n "${DD_REPORT_DIR:-}" ]; then   # only a complete scan; the report is already redacted
+  dd_keep "$FINDINGS" gitleaks.json
+  jq -n --arg v "$(gitleaks version 2>/dev/null | head -n1)" --arg k "$KIND" '{tool:"gitleaks", version:$v, scope:$k}' \
+    > "$WORK/gitleaks-meta.json" 2>/dev/null && dd_keep "$WORK/gitleaks-meta.json" gitleaks-meta.json
+fi
 [ -n "${GITHUB_OUTPUT:-}" ] && echo "secret_count=$COUNT" >> "$GITHUB_OUTPUT"
 RC=0
 if [ "$COUNT" -gt 0 ]; then

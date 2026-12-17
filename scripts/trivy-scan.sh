@@ -23,8 +23,11 @@
 #
 # Env in: IMAGE SERVICE REPO MODE(block|warn) GATE_SEVERITY IMAGE_SECRETS FS_SCAN MISCONFIG SCAN_PATH
 #         MAX_DB_AGE_HOURS POLICY_DIR WORKSPACE  [DB_REPOSITORY] [IMAGE_BUILT(true|false, default true)]
+#         [DD_REPORT_DIR] (set by the workflow on pull requests: a copy of each report that ran correctly is
+#         kept there for the security dashboard, see dd-report-publish.sh; it never changes the result)
 set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/card-lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/dd-lib.sh"
 
 MODE="${MODE:-block}"; GATE="${GATE_SEVERITY:-CRITICAL,HIGH}"; SERVICE="${SERVICE:-service}"
 IMAGE_SECRETS="${IMAGE_SECRETS:-off}"; FS_SCAN="${FS_SCAN:-report}"; MISCONFIG="${MISCONFIG:-report}"
@@ -93,7 +96,7 @@ if [ "$IMAGE_BUILT" = true ]; then
   if [ "$R" -ne 0 ] || ! jq -e '.SchemaVersion' "$WORK/vuln.json" >/dev/null 2>&1; then
     bad "Trivy image scan failed to run (exit $R); failing closed"; NOTE="image scan could not run"
   else
-    IMG_JSON="$WORK/vuln.json"; SCANNED="image"
+    IMG_JSON="$WORK/vuln.json"; SCANNED="image"; dd_keep "$IMG_JSON" trivy-image.json
   fi
 else
   echo "::warning::The Docker build failed, so the image was not scanned. Only the repo dependency files are scanned."
@@ -109,7 +112,7 @@ if [ "$FS_SCAN" != off ] && [ -d "$TARGET" ]; then
     else echo "::warning::Trivy dependency-file scan failed to run (report only)"; fi
     NOTE="${NOTE:+$NOTE; }dependency-file scan could not run"
   else
-    FS_JSON="$WORK/fs.json"; SCANNED="${SCANNED:+$SCANNED + }dependency files"
+    FS_JSON="$WORK/fs.json"; SCANNED="${SCANNED:+$SCANNED + }dependency files"; dd_keep "$FS_JSON" trivy-dependencies.json
     LOCKS="$(jq -r '[.Results[]? | select(.Class=="lang-pkgs") | .Target] | unique | join(", ")' "$FS_JSON")"
     echo "Dependency files found: ${LOCKS:-none}"
   fi
@@ -237,6 +240,7 @@ if [ "$MISCONFIG" != off ] && [ -d "$TARGET" ]; then
   trivy fs --scanners misconfig --severity HIGH,CRITICAL --ignorefile "$IGN" --timeout 10m \
     --format json --output "$WORK/mis.json" "$TARGET" >/dev/null 2>&1
   if [ "$?" -eq 0 ] && jq -e '.SchemaVersion' "$WORK/mis.json" >/dev/null 2>&1; then
+    dd_keep "$WORK/mis.json" trivy-config.json
     NM="$(jq '[.Results[]?.Misconfigurations[]?] | length' "$WORK/mis.json")"
     echo "Configuration issues: $NM (grouped by rule)"
     [ "$NM" -gt 0 ] && jq -r '["SEVERITY","RULE","FILES","WHAT"], ([.Results[]? | .Target as $t | .Misconfigurations[]? | {id:.ID,sev:.Severity,t:$t,title:.Title}] | group_by(.id)[] | [.[0].sev, .[0].id, (length|tostring), (.[0].title|.[0:60])]) | @tsv' "$WORK/mis.json" | { IFS= read -r h; { echo "$h"; sort -t$'\t' -k1,1 -k3,3nr | head -15; } | table; }
@@ -244,6 +248,14 @@ if [ "$MISCONFIG" != off ] && [ -d "$TARGET" ]; then
     echo "Trivy configuration scan did not run (report only)"
   fi
   echo "::endgroup::"
+fi
+
+# scan details for the security dashboard (newest database wins when two jobs scan the same thing)
+if [ -n "${DD_REPORT_DIR:-}" ]; then
+  jq -n --arg v "$(trivy --version 2>/dev/null | head -n1 | sed 's/Version: //')" --arg db "$UPDATED" --arg p "$SCAN_PATH" \
+    --arg built "$IMAGE_BUILT" --arg fs "$FS_SCAN" --arg mis "$MISCONFIG" --arg ign "$(basename "$IGN")" \
+    '{tool:"trivy", version:$v, db_updated:$db, scan_path:$p, image_built:($built=="true"), fs_scan:$fs, misconfig:$mis, ignore_list:$ign}' \
+    > "$WORK/trivy-meta.json" 2>/dev/null && dd_keep "$WORK/trivy-meta.json" trivy-meta.json
 fi
 
 [ "$RC" -eq 0 ] && echo "Trivy: gate passed" || echo "Trivy: gate FAILED"
