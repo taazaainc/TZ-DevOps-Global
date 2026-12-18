@@ -92,7 +92,8 @@ Runs GitLeaks, a Docker build with a Trivy scan, and SonarQube analysis for each
 | Input | Required | Description |
 |-------|----------|-------------|
 | `runner` | No | JSON array of runner labels |
-| `changed_services` | No | JSON array from `check-for-changes` output. Pass `[]` to skip. |
+| `changed_services` | No | JSON array from `check-for-changes` output. Pass `[]` to skip (see **Scan Summary and an empty scan list** below). |
+| `variables-json-path` | No | Path to `variables.json` in the calling repo (default `.github/workflows/variables.json`). `Scan Summary` reads it to confirm an empty `changed_services`. Use the same value as for `check-for-changes`. |
 | `base_container_image` | No | Job container image (.NET SDK, docker CLI). When empty, the workflow reads the organisation/repository variable `BASE_CONTAINER_IMAGE` itself; an explicit value wins. |
 | `sonar_nodejs_image` | No | **Deprecated**: accepted but no longer used. Non-.NET services are scanned with the official SonarScanner CLI image pinned in `policy/tool-versions.env`. |
 | `sonar_java_image` | No | **Deprecated**: accepted but no longer used. Java services are built in the official Maven image and analysed with the official SonarScanner CLI, both pinned in `policy/tool-versions.env`. |
@@ -156,7 +157,14 @@ Runs GitLeaks, a Docker build with a Trivy scan, and SonarQube analysis for each
 
 **Jobs produced:**
 - `<ServiceName>-SCA & Security Scan` — one per changed service (dynamic name, not suitable for required checks)
-- `Scan Summary` — **stable name**, always runs, exits 1 if any service failed → **use this as your required check**
+- `Scan Summary` — **stable name**, always runs, exits 1 if any service failed, or if nothing was scanned when something should have been → **use this as your required check**
+
+**Scan Summary and an empty scan list:** "no services changed" is only a pass when it is true. On every run `Scan Summary` fails when:
+- `changed_services` is empty or not a JSON array: the change check was skipped, cancelled or failed, so nothing was measured.
+- `changed_services` is `[]` on a pull request, but the PR changes a file under a service's `changeset_path` in `variables.json`. This is what a PR that merges before `check-for-changes` runs looks like (the diff against the base is empty). The files are read from the GitHub API for the same range `check-for-changes` uses: the commits of this push on `synchronize`, otherwise every file in the PR. A docs-only follow-up push therefore stays green.
+- the files or `variables.json` cannot be read, so the empty list cannot be verified. Re-run the workflow.
+
+Fix: re-run the workflow (or close and reopen the PR for a full-branch scan). The logic is `scripts/scan-coverage-check.sh`; its tests run with `bash tests/scan-coverage-check/run.sh` (needs `bash` and `jq`, no network).
 
 **Example:**
 ```yaml
