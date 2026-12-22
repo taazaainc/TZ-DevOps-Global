@@ -263,7 +263,7 @@ jobs:
           echo "Building Docker image: $IMAGE_NAME:$IMAGE_TAG"
 
           # Construct build command with arguments
-          BUILD_CMD="docker build -t $IMAGE_NAME:$IMAGE_TAG"
+          BUILD_CMD="docker build --pull -t $IMAGE_NAME:$IMAGE_TAG"
           BUILD_CMD="$BUILD_CMD -f ${{ matrix.service.dockerfile }}"
 
           # Add build arguments if they exist
