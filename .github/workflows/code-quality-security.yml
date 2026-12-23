@@ -14,9 +14,18 @@ on:
         description: >
           JSON array of service objects to scan. Pass the output from check-for-changes.
           Example: '[{"name":"Assessment","sonar_key":"...","project_path":"..."}]'
-          Pass '[]' or omit to skip scanning entirely.
+          Pass '[]' or omit to skip scanning. On a pull request, Scan Summary fails if '[]' is passed
+          while the PR changes files under a service's changeset_path, and fails if the value is empty
+          or not a JSON array (the change check did not complete).
         required: false
         default: '[]'
+        type: string
+      variables-json-path:
+        description: >
+          Relative path to variables.json in the calling repository. Scan Summary reads it to confirm an
+          empty changed_services is right. Use the same value as for check-for-changes.
+        required: false
+        default: ".github/workflows/variables.json"
         type: string
       base_container_image:
         description: >
@@ -114,10 +123,10 @@ on:
         description: >
           JSON array of service objects (same shape as the changed_services input)
           whose scan succeeded. Empty array '[]' if none passed, or if
-          changed_services was empty. Does not change this workflow's own
-          pass/fail result — a caller that only checks job success/failure
-          (e.g. for merge-blocking) sees identical behavior to before this
-          output existed. For callers that want to deploy whichever services
+          changed_services was empty. This output does not carry the
+          Scan Summary coverage check (see changed_services): a caller that
+          gates on job success/failure sees that check, one that only reads
+          this output does not. For callers that want to deploy whichever services
           passed even when the overall call reports failure (e.g. a PR where
           one service's scan fails shouldn't block every other service's dev
           deploy), consume this output directly instead of gating on
@@ -133,7 +142,7 @@ jobs:
   code-quality-security:
     name: ${{ matrix.service.name }}-SCA & Security Scan
     runs-on: ${{ fromJson(inputs.runner) }}
-    if: inputs.changed_services != '[]'
+    if: inputs.changed_services != '[]' && inputs.changed_services != ''
 
     strategy:
       fail-fast: false
@@ -561,3 +570,12 @@ jobs:
             echo "failed_services=[]" >> $GITHUB_OUTPUT
             exit 1
           fi
+
+      # An empty scan list is only a pass when the PR really touches no service (DataService#4647).
+      # Runs after the report so the outputs above are still set; always() so it also runs when the report step failed.
+      - name: Confirm an empty scan list is right
+        if: always()
+        uses: taazaainc/TZ-DevOps-Global/.github/actions/scan-coverage-check@master
+        with:
+          changed-services: ${{ inputs.changed_services }}
+          variables-json-path: ${{ inputs.variables-json-path }}

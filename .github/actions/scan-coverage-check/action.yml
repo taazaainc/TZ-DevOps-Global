@@ -1,0 +1,29 @@
+name: Scan coverage check
+description: >
+  Makes an empty scan list believable (DataService#4647). Fails when the change check produced no result,
+  or when it reported no changed services for a pull request that changes files under a service's
+  changeset_path. Used by the Scan Summary job of code-quality-security; see scripts/scan-coverage-check.sh.
+inputs:
+  changed-services:
+    description: The changed_services JSON passed to code-quality-security
+    required: true
+  variables-json-path:
+    description: Path to variables.json in the calling repo
+    required: false
+    default: .github/workflows/variables.json
+runs:
+  using: composite
+  steps:
+    - name: Check the scan list against the PR
+      shell: bash
+      env:
+        SERVICES: ${{ inputs.changed-services }}
+        VARS_PATH: ${{ inputs.variables-json-path }}
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        EVENT_NAME: ${{ github.event_name }}
+        ACTION: ${{ github.event.action }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BEFORE: ${{ github.event.before }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/scan-coverage-check.sh"
