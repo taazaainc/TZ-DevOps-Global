@@ -1,0 +1,55 @@
+name: Security dashboard reports
+description: >
+  Cleans the scan reports kept by the Gitleaks and Trivy steps of this job, writes a manifest and uploads them
+  as a short-lived artifact of the run. A collector next to the dashboard fetches the artifact through the GitHub
+  API, so no dashboard address or key is needed in GitHub. Never fails the job. Does nothing when the workflow
+  did not set DD_REPORT_DIR (see the workflow: pull requests only, organisation variable DD_REPORTS=off disables it).
+
+inputs:
+  image-name:
+    description: The scanned image with its job tag (the tag is replaced by "ci" in the report)
+    required: false
+    default: ""
+  service-json:
+    description: The service object from variables.json (toJson(matrix.service))
+    required: false
+    default: "{}"
+  scan-path:
+    description: Folder of the repo scans, relative to the repository root
+    required: false
+    default: "."
+  job-index:
+    description: Index of the matrix job (strategy.job-index), written to the manifest
+    required: false
+    default: ""
+  artifact-name:
+    description: Artifact name, unique within the run
+    required: true
+  retention-days:
+    description: Days the artifact is kept
+    required: false
+    default: "2"
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare reports
+      id: prep
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image-name }}
+        SERVICE_JSON: ${{ inputs.service-json }}
+        SCAN_PATH: ${{ inputs.scan-path }}
+        JOB_INDEX: ${{ inputs.job-index }}
+        ARTIFACT: ${{ inputs.artifact-name }}
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/dd-report-publish.sh" || echo "::warning::security dashboard reports could not be prepared"
+
+    - name: Upload reports
+      if: steps.prep.outputs.count != '' && steps.prep.outputs.count != '0'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.prep.outputs.dir }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: ignore
+        include-hidden-files: false

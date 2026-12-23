@@ -18,6 +18,7 @@ Logic that is **identical across all repos** lives here — reference it from an
 | Composite Action | `sonar-java-scan` | `.github/actions/sonar-java-scan` | Java: build and test in the official Maven image (Java version from the project), JaCoCo coverage, analysis with the official SonarScanner CLI. No custom image |
 | Composite Action | `sonar-quality-gate` | `.github/actions/sonar-quality-gate` | Waits for THIS run's Sonar analysis and checks its quality gate (fails closed) |
 | Composite Action | `scan-card` | `.github/actions/scan-card` | One short result card per service on the job summary page |
+| Composite Action | `dd-report` | `.github/actions/dd-report` | Pull requests: cleans the Gitleaks and Trivy reports of the job and uploads them as a short-lived artifact for the security dashboard |
 | Composite Action | `validate-branch` | `.github/actions/validate-branch` | Branch naming only (lightweight, use github-restrictions instead) |
 | Reusable Workflow | `check-for-changes` | `.github/workflows/check-for-changes.yml` | Incremental change detection — outputs JSON list of changed services |
 | Reusable Workflow | `code-quality-security` | `.github/workflows/code-quality-security.yml` | Gitleaks, then Trivy, then SonarQube, per changed service (matrix) |
@@ -224,6 +225,21 @@ code-quality-security:
 
 Effect: Only this repo is bypassed. All other repos still enforce blocking.
 
+**Reports for the security dashboard (pull requests):**
+
+On pull requests every scan job also hands its scan results to the central security dashboard. Nothing changes in the calling repos, and the scans and their pass/fail result stay exactly the same.
+
+- The Gitleaks and Trivy steps keep a copy of each report **that ran correctly** (a report that is missing means "not scanned", never "nothing found"): `trivy-image.json`, `trivy-dependencies.json`, `trivy-config.json`, `gitleaks.json`.
+- The step `Security dashboard reports` (`dd-report` action) cleans them and uploads them as the run artifact `dd-reports-<job>-<attempt>`, kept 2 days:
+  - image report: the per-job scan tag becomes `ci` everywhere; image id, digests, tags, layer ids and image config are removed (a report that still holds the job tag is not published);
+  - vulnerability reports keep MEDIUM and above, the same floor as the cluster scans;
+  - dependency and configuration reports: file paths are made relative to the repository root;
+  - Gitleaks: already redacted; commit, author, e-mail, date, message, link and fingerprint are removed (a report with an unredacted match is not published).
+- `manifest.json` in the artifact (schema 1) says which repository, pull request (number, target branch, commits), service (from `variables.json`), image and tool versions the reports belong to, with a checksum and finding count per report.
+- A collector next to the dashboard fetches the artifacts through the GitHub API and imports them. **No dashboard address, key or token is needed in GitHub.**
+- The step runs with `continue-on-error`: it can never fail or block a pull request. It takes a few seconds.
+- **Switch it off** without a code change: set the organisation (or repository) variable `DD_REPORTS` to `off`.
+
 ---
 
 ## Composite Actions
@@ -364,6 +380,12 @@ Needs `SONAR_TOKEN` and `SONAR_HOST_URL` in the job environment.
 
 ---
 
+### dd-report
+
+Used by `code-quality-security` on pull requests (see **Reports for the security dashboard** above). Cleans the reports kept by the Gitleaks and Trivy steps of the job, writes `manifest.json` and uploads them with `actions/upload-artifact`. Does nothing when the workflow did not set `DD_REPORT_DIR`. Never fails the job.
+
+---
+
 ### scan-card
 
 Publishes one short result card per service on the run's summary page, for developers: one status line per check (🟢 passed, 🔴 failed or critical/high, 🟡 warning), then only what to fix (worst findings first, and where they come from). No tool versions or policy text; those stay in the job log. Use `mode: init` at the start of the job and `mode: publish` at the end with `if: always()`. The scan actions fill the card themselves.
@@ -380,6 +402,7 @@ Publishes one short result card per service on the run's summary page, for devel
 | `SONAR_TOKEN` | Repo or org secret | SonarQube auth token |
 | `SONAR_HOST_URL` | Repo or org secret | SonarQube server URL |
 | `TCR_USERNAME` / `TCR_PASSWORD` | Repo or org secret | Container registry credentials |
+| `DD_REPORTS` | Org-level variable, optional | `off` stops the reports for the security dashboard (default: on for pull requests) |
 
 **Variable precedence:** Repo-level → Org-level → Workflow default. Moving a variable from repo to org level requires no pipeline code changes.
 

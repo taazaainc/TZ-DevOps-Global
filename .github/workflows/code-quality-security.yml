@@ -208,6 +208,17 @@ jobs:
           mode: init
           service-name: ${{ matrix.service.name }}
 
+      # Security dashboard: on pull requests the Gitleaks and Trivy steps keep a copy of each report that ran
+      # correctly in this folder; the "Security dashboard reports" step below uploads them as a short-lived
+      # artifact. The organisation (or repository) variable DD_REPORTS=off switches it off without a code change.
+      - name: Prepare security dashboard reports
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.DD_REPORTS != 'off' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/dd-reports-$SCAN_IMAGE_TAG"
+          rm -rf "$d" && mkdir -p "$d/raw" && echo "DD_REPORT_DIR=$d" >> "$GITHUB_ENV"
+
       # Gitleaks runs FIRST, on the clean checkout (before the pre-build hook adds files) and whether or
       # not anything else has failed. Latest push on later pushes; whole PR when first opened.
       - name: GitLeaks Secret Scanning
@@ -297,6 +308,20 @@ jobs:
           fs-scan: block
           # Org-wide default is 'true' (block). A repo bypasses it only by passing fail-on-critical: 'false'.
           fail-on-critical: ${{ inputs.fail-on-critical || 'true' }}
+      # Cleans the kept reports (no job tag, image ids or commit data; Gitleaks stays redacted), adds a manifest
+      # and uploads them as the run artifact dd-reports-<job>-<attempt> (2 days). A collector next to the
+      # dashboard fetches it through the GitHub API, so no dashboard address or key is needed here.
+      # Never changes the result of the job.
+      - name: Security dashboard reports
+        if: ${{ !cancelled() && env.DD_REPORT_DIR != '' }}
+        continue-on-error: true
+        uses: taazaainc/TZ-DevOps-Global/.github/actions/dd-report@master
+        with:
+          image-name: ${{ matrix.service.image_name }}:${{ env.SCAN_IMAGE_TAG }}
+          service-json: ${{ toJson(matrix.service) }}
+          scan-path: ${{ matrix.service.context_path || '.' }}
+          job-index: ${{ strategy.job-index }}
+          artifact-name: dd-reports-${{ strategy.job-index }}-${{ github.run_attempt }}
       - name: Post-Build Cleanup
         if: always()
         env:
